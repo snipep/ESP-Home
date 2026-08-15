@@ -1,0 +1,136 @@
+ # =============================================================================
+# LED BLINK — ESPHome example config
+# Board: ESP32-D0WD-V3 (esp32dev), flashed/managed via Home Assistant's
+# ESPHome integration.
+#
+# Goal: drive a common-cathode RGB LED as a proper `light` entity in HA
+# (so you get color/brightness controls for free), plus a couple of built-in
+# ESPHome "blink" effects (Strobe / Flicker) you can pick from the light's
+# effect list, and an on-boot sanity blink so you know the flash worked
+# without touching HA at all.
+# =============================================================================
+
+esphome:
+  name: led-blink
+  friendly_name: LED Blink
+  on_boot:
+    priority: -10
+    then:
+      # Quick red/green/blue blink so you get visual confirmation right
+      # after flashing, before HA even connects.
+      - light.turn_on: { id: rgb_led, red: 100%, green: 0%, blue: 0%, brightness: 100% }
+      - delay: 300ms
+      - light.turn_on: { id: rgb_led, red: 0%, green: 100%, blue: 0% }
+      - delay: 300ms
+      - light.turn_on: { id: rgb_led, red: 0%, green: 0%, blue: 100% }
+      - delay: 300ms
+      - light.turn_off: rgb_led
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+wifi:
+  ssid: "REDACTED"
+  password: "REDACTED"
+
+api:        # exposes the light entity below to Home Assistant automatically
+ota:
+logger:
+
+# -----------------------------------------------------------------------
+# OUTPUT — one PWM (LEDC) channel per color leg of the RGB LED.
+# Pins chosen to avoid the ESP32 strapping pins (0/2/5/12/15) and the
+# input-only pins (34-39): GPIO25/26/27 are free general-purpose pins on
+# every esp32dev board.
+#
+# Wiring (common-cathode RGB LED):
+#   Red   leg -> GPIO25 (through a ~220-330 ohm resistor)
+#   Green leg -> GPIO26 (through a ~220-330 ohm resistor)
+#   Blue  leg -> GPIO27 (through a ~220-330 ohm resistor)
+#   Common (-) leg -> GND
+# If your LED is common-anode instead, wire common (+) to 3V3 and add
+# `inverted: true` to each ledc output below.
+# -----------------------------------------------------------------------
+output:
+  - platform: ledc
+    pin: GPIO25
+    id: red_channel
+  - platform: ledc
+    pin: GPIO26
+    id: green_channel
+  - platform: ledc
+    pin: GPIO27
+    id: blue_channel
+
+# -----------------------------------------------------------------------
+# LIGHT — combines the three PWM channels into one RGB light entity in HA,
+# with a couple of built-in blink-style effects available from the
+# entity's effect dropdown.
+# -----------------------------------------------------------------------
+light:
+  - platform: rgb
+    name: "RGB LED"
+    id: rgb_led
+    red: red_channel
+    green: green_channel
+    blue: blue_channel
+    effects:
+      - strobe:
+          name: "Blink Fast"
+          colors:
+            - state: true
+              duration: 250ms
+            - state: false
+              duration: 250ms
+      - strobe:
+          name: "Blink Slow"
+          colors:
+            - state: true
+              duration: 1000ms
+            - state: false
+              duration: 1000ms
+      - flicker:
+          name: "Flicker"
+
+# -----------------------------------------------------------------------
+# BUTTON — one button per color (isolates that channel at full brightness,
+# zeroing the other two) plus a shared "RGB Off" button, for the HA
+# dashboard, in addition to the light entity's own on/off toggle.
+# -----------------------------------------------------------------------
+button:
+  - platform: template
+    name: "Red On"
+    on_press:
+      - light.turn_on:
+          id: rgb_led
+          red: 100%
+          green: 0%
+          blue: 0%
+          brightness: 100%
+
+  - platform: template
+    name: "Green On"
+    on_press:
+      - light.turn_on:
+          id: rgb_led
+          red: 0%
+          green: 100%
+          blue: 0%
+          brightness: 100%
+
+  - platform: template
+    name: "Blue On"
+    on_press:
+      - light.turn_on:
+          id: rgb_led
+          red: 0%
+          green: 0%
+          blue: 100%
+          brightness: 100%
+
+  - platform: template
+    name: "RGB Off"
+    on_press:
+      - light.turn_off: rgb_led

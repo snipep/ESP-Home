@@ -1,0 +1,309 @@
+# =============================================================================
+# CAT FEEDER — ESPHome example config
+# Based on the logic in https://github.com/snipep/Pet-Feeder- (ESP32 + servo,
+# rewritten as native ESPHome YAML instead of raw Arduino/PlatformIO C++).
+#
+# Goal: total grams/day + number of portions -> auto-dispense between 9am-9pm,
+# plus a manual "dispense 1 portion" button from the HA dashboard, with live
+# status/timer reflected back in Home Assistant.
+# =============================================================================
+
+esphome:
+  name: cat-feeder
+  friendly_name: Cat Feeder
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+wifi:
+  ssid: "REDACTED"
+  password: "REDACTED"
+
+api:        # exposes every entity below to Home Assistant automatically
+ota:
+logger:
+
+# -----------------------------------------------------------------------
+# TIME — needed so we know if we're inside the 9am-9pm window, and to
+# compute "next dispense" timestamps. Syncing from HA is easiest since HA
+# already has the right timezone.
+# -----------------------------------------------------------------------
+time:
+  - platform: homeassistant
+    id: ha_time
+    on_time:
+      # Reset the daily counters at midnight
+      - seconds: 0
+        minutes: 0
+        hours: 0
+        then:
+          - globals.set: { id: grams_dispensed_today, value: '0' }
+          - globals.set: { id: portions_dispensed_today, value: '0' }
+          - script.execute: recompute_next_feed_time
+
+# -----------------------------------------------------------------------
+# GLOBALS — these are your plain "variables". Unlike a sensor/number,
+# globals aren't shown on the HA dashboard by themselves; they're the
+# scratch memory your lambdas/scripts read and write. We expose the
+# useful ones to HA further down via template sensors.
+# -----------------------------------------------------------------------
+globals:
+  - id: total_food_g          # total grams to feed per day (set from HA)
+    type: float
+    restore_value: true
+    initial_value: '60.0'
+
+  - id: num_portions          # how many times per day (set from HA)
+    type: int
+    restore_value: true
+    initial_value: '3'
+
+  - id: grams_dispensed_today
+    type: float
+    restore_value: false
+    initial_value: '0.0'
+
+  - id: portions_dispensed_today
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+  - id: grams_this_dispense    # running total for the CURRENT dispense action
+    type: float
+    restore_value: false
+    initial_value: '0.0'
+
+  - id: dispensing_active
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+  - id: grams_per_second        # calibration constant, same idea as the
+    type: float                 # `gramPerSecond` constant in the C++ version
+    restore_value: true
+    initial_value: '4.0'
+
+# -----------------------------------------------------------------------
+# NUMBER — these ARE the dashboard-editable inputs. Changing them in HA
+# runs set_action, which updates the globals above.
+# -----------------------------------------------------------------------
+number:
+  - platform: template
+    name: "Total Daily Food (g)"
+    id: total_food_input
+    min_value: 10
+    max_value: 500
+    step: 5
+    optimistic: true
+    restore_value: true
+    initial_value: 60
+    set_action:
+      - globals.set: { id: total_food_g, value: !lambda 'return x;' }
+      - script.execute: recompute_next_feed_time
+
+  - platform: template
+    name: "Portions Per Day"
+    id: num_portions_input
+    min_value: 1
+    max_value: 10
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: 3
+    set_action:
+      - globals.set: { id: num_portions, value: !lambda 'return (int) x;' }
+      - script.execute: recompute_next_feed_time
+
+# -----------------------------------------------------------------------
+# SENSOR — read-only values computed FROM the globals, so HA has something
+# to display. This is the "custom output" part of your question: instead
+# of a physical sensor, these are template sensors driven entirely by
+# lambda/logic.
+# -----------------------------------------------------------------------
+sensor:
+  - platform: template
+    name: "Portion Size"
+    id: portion_size_g
+    unit_of_measurement: "g"
+    accuracy_decimals: 1
+    lambda: |-
+      return id(total_food_g) / id(num_portions);
+    update_interval: 30s
+
+  - platform: template
+    name: "Food Dispensed Today"
+    id: dispensed_today_sensor
+    unit_of_measurement: "g"
+    accuracy_decimals: 1
+    lambda: |-
+      return id(grams_dispensed_today);
+    update_interval: 10s
+
+  - platform: template
+    name: "Next Feed Time"
+    id: next_feed_timestamp
+    device_class: timestamp
+    accuracy_decimals: 0
+    update_interval: never   # only updated manually, see scripts below
+
+  # --- Placeholder for your real hardware flow/weight sensor ---
+  # Swap this for whatever actually measures dispensed food: an HX711 load
+  # cell under the bowl (platform: hx711), or a pulse/flow meter
+  # (platform: pulse_meter). It just needs to report GRAMS DISPENSED SINCE
+  # THE LAST READING (a delta), which on_value below accumulates.
+  - platform: pulse_meter
+    pin: GPIO27
+    id: flow_sensor_raw
+    unit_of_measurement: "g"
+    filters:
+      - multiply: 0.05   # calibrate: grams per pulse
+    internal: true
+    on_value:
+      then:
+        - lambda: |-
+            if (id(dispensing_active)) {
+              id(grams_this_dispense) += x;
+            }
+
+# -----------------------------------------------------------------------
+# TEXT SENSOR — this is your "success response" (Food dispensed.) shown
+# on the dashboard after a manual trigger.
+# -----------------------------------------------------------------------
+text_sensor:
+  - platform: template
+    name: "Feeder Status"
+    id: feeder_status
+    lambda: |-
+      return {"Idle"};
+
+# -----------------------------------------------------------------------
+# SERVO — the physical actuator that opens the lid / turns the auger.
+# -----------------------------------------------------------------------
+output:
+  - platform: ledc
+    pin: GPIO12
+    id: servo_pwm
+
+servo:
+  - id: feeder_servo
+    output: servo_pwm
+    auto_detach_time: 1s
+
+# -----------------------------------------------------------------------
+# BUTTON — the manual "dispense now" trigger from the HA dashboard.
+# -----------------------------------------------------------------------
+button:
+  - platform: template
+    name: "Dispense One Portion"
+    on_press:
+      - script.execute:
+          id: dispense_portion
+          is_manual: true
+
+# -----------------------------------------------------------------------
+# SCRIPTS — this is where the actual "logic" lives: opening/closing the
+# servo, measuring how much came out, updating counters, and deciding
+# what the dashboard should show.
+# -----------------------------------------------------------------------
+script:
+  - id: dispense_portion
+    mode: single
+    parameters:
+      is_manual: bool
+    then:
+      # Guard: block automatic dispenses outside 9am-9pm.
+      # (Manual button ignores the window on purpose, per your spec.)
+      - if:
+          condition:
+              - lambda: 'return is_manual;'
+          then:
+            - lambda: 'id(feeder_status).publish_state("Dispensing...");'
+      - if:
+          condition:
+            lambda: |-
+              return !is_manual && (id(ha_time).now().hour < 9 || id(ha_time).now().hour >= 21);
+          then:
+            - logger.log: "Skipped auto-dispense: outside 9am-9pm window"
+            - script.stop: dispense_portion   # bail out early
+
+      - globals.set: { id: grams_this_dispense, value: '0.0' }
+      - globals.set: { id: dispensing_active, value: 'true' }
+      - servo.write:
+          id: feeder_servo
+          level: 100%      # open lid / start auger
+
+      # Wait until the flow sensor confirms the portion has come out,
+      # with a hard timeout as a safety net in case the sensor sticks.
+      - wait_until:
+          timeout: 15s
+          condition:
+            lambda: 'return id(grams_this_dispense) >= id(portion_size_g).state;'
+
+      - servo.write:
+          id: feeder_servo
+          level: 0%         # close lid / stop auger``
+      - globals.set: { id: dispensing_active, value: 'false' }
+
+      # Update the daily totals and dashboard-facing sensors
+      - lambda: |-
+          id(grams_dispensed_today) += id(grams_this_dispense);
+          id(portions_dispensed_today) += 1;
+      - sensor.template.publish:
+          id: dispensed_today_sensor
+          state: !lambda 'return id(grams_dispensed_today);'
+
+      - script.execute: recompute_next_feed_time
+
+      - if:
+          condition:
+            lambda: 'return is_manual;'
+          then:
+            - text_sensor.template.publish:
+                id: feeder_status
+                state: "Food dispensed."
+          else:
+            - text_sensor.template.publish:
+                id: feeder_status
+                state: "Auto-dispensed portion."
+
+  - id: recompute_next_feed_time
+    then:
+      - lambda: |-
+          int portions_left = id(num_portions) - id(portions_dispensed_today);
+          auto now = id(ha_time).now();
+          ESPTime next_time = now;
+          if (portions_left <= 0) {
+            // all done for today -> next feed is 9am tomorrow
+            next_time.hour = 9; next_time.minute = 0; next_time.second = 0;
+            next_time.increment_day();
+          } else {
+            int window_seconds = (21 - 9) * 3600;
+            int interval_seconds = window_seconds / id(num_portions);
+            next_time = now;
+            next_time += interval_seconds; // ESPTime supports += seconds
+          }
+          next_time.recalc_timestamp_local();
+          id(next_feed_timestamp).publish_state(next_time.timestamp);
+
+# -----------------------------------------------------------------------
+# INTERVAL — the "cron" for automatic feeding. Every 30s it checks: are we
+# in the window, are portions left, and has enough time passed since the
+# last one. If so, fire the same script used by the manual button.
+# -----------------------------------------------------------------------
+interval:
+  - interval: 30s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              auto now = id(ha_time).now();
+              bool in_window = now.hour >= 9 && now.hour < 21;
+              bool portions_left = id(portions_dispensed_today) < id(num_portions);
+              bool time_reached = now.timestamp >= id(next_feed_timestamp).state;
+              return in_window && portions_left && time_reached && !id(dispensing_active);
+          then:
+            - script.execute:
+                id: dispense_portion
+                is_manual: false 

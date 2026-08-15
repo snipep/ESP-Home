@@ -1,0 +1,76 @@
+# =============================================================================
+# Frigate — object detection POC for the ESP32-CAM hosted IP stream
+# Source: esp32cam-hosted (espcam-hosted.yaml), MJPEG stream at
+#         http://192.168.1.47:8080/
+#
+# Detects: person, dog, cat
+#
+# Notes:
+# - Uses the CPU detector so this runs out of the box with no extra
+#   hardware. It's slow (a few FPS at best) — fine for a POC, but swap in a
+#   Coral USB accelerator or OpenVINO/GPU detector before relying on this
+#   for real-time alerts.
+# - MJPEG over HTTP (not RTSP) means Frigate can only use this stream for
+#   detection, not for recording/clips at full quality — that's why
+#   `record` is disabled below.
+# - go2rtc pulls directly from the ESP32 too, giving Frigate's Live view a
+#   proper continuous stream instead of falling back to polling stills.
+#   (We tried routing this through Home Assistant's camera proxy instead,
+#   to cut the ESP32 down to one client — reverted: Frigate here runs as
+#   an HA Supervisor add-on, which doesn't read arbitrary .env files, so
+#   the {FRIGATE_HA_TOKEN} substitution never actually happened and every
+#   request 401'd. Direct-to-ESP32 is simpler and was already working.)
+# =============================================================================
+
+mqtt:
+  enabled: false
+
+detectors:
+  cpu1:
+    type: cpu
+
+go2rtc:
+  streams:
+    esp32cam:
+      - http://192.168.1.47:8080/
+
+cameras:
+  esp32cam:
+    ffmpeg:
+      inputs:
+        - path: http://192.168.1.47:8080/
+          input_args: -f mjpeg
+          roles:
+            - detect
+
+    detect:
+      enabled: true
+      width: 400
+      height: 296
+      fps: 5
+
+    objects:
+      track:
+        - person
+        - dog
+        - cat
+      filters:
+        person:
+          min_score: 0.5
+          threshold: 0.7
+        dog:
+          min_score: 0.5
+          threshold: 0.7
+        cat:
+          min_score: 0.5
+          threshold: 0.7
+
+    record:
+      enabled: false
+
+    snapshots:
+      enabled: true
+      timestamp: true
+      bounding_box: true
+      retain:
+        default: 7

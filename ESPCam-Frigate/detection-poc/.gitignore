@@ -1,0 +1,11 @@
+secrets.yaml
+.env
+.esphome/
+*.bin
+
+# Frigate runtime data, if run from this directory
+media/
+clips/
+recordings/
+exports/
+frigate.db
