@@ -1,4 +1,8 @@
-# ESPHome
+# ESP-Home
+
+[![Validate configs](https://github.com/snipep/ESP-Home/actions/workflows/validate.yml/badge.svg)](https://github.com/snipep/ESP-Home/actions/workflows/validate.yml)
+![ESPHome](https://img.shields.io/badge/ESPHome-000000?logo=esphome&logoColor=white)
+![ESP32](https://img.shields.io/badge/ESP32-E7352C?logo=espressif&logoColor=white)
 
 A personal collection of [ESPHome](https://esphome.io/) device configurations for ESP32-based projects, integrated with [Home Assistant](https://www.home-assistant.io/) and, in one case, [Frigate](https://frigate.video/) for object detection.
 
@@ -19,6 +23,12 @@ An automatic cat feeder built on an ESP32 driving a servo-actuated auger/lid, ba
 - Daily counters (grams dispensed, portions dispensed) reset at midnight using time synced from Home Assistant.
 - Live status (`Idle` / `Dispensing...` / `Food dispensed.`) and a computed **next feed time** are published back to HA as sensors.
 - All feeding logic lives in two ESPHome `script`s: `dispense_portion` (open servo, wait for the flow sensor to confirm the portion left the hopper, close servo, update counters) and `recompute_next_feed_time` (works out when the next automatic dispense should fire).
+
+**Known limitations (read before relying on it to feed a pet):**
+- The flow sensor is a placeholder, so gram counts mean nothing until you fit and calibrate a real one. Without a reading, each dispense runs until its 15-second safety timeout.
+- After a restart, automatic feeding does not begin until the next feed time is calculated. That happens at midnight, after a manual dispense, or when you change a feeding setting.
+- Daily counters are kept in memory, so a restart resets them.
+- `GPIO12` is an ESP32 strapping pin. If the board fails to boot with the servo attached, move the signal to another pin such as `GPIO13`.
 
 ### 2. LED-Blink
 
@@ -60,29 +70,55 @@ A proof-of-concept pairing an ESP32-CAM, run as a **standalone IP camera** (no H
 - `snapshots` are enabled with timestamp + bounding box overlays, retained for 7 days by default.
 - Note left in the config: routing the stream through Home Assistant's camera proxy (to reduce the ESP32 to a single client) was tried and reverted — Frigate runs as an HA Supervisor add-on, which doesn't read arbitrary `.env` files, so the `{FRIGATE_HA_TOKEN}` substitution never worked and requests 401'd. Going direct-to-ESP32 was simpler and already worked.
 
-#### `secrets.yaml`
-
-Holds the WiFi SSID/password, ESPHome API encryption key, OTA password, and fallback AP password referenced by `espcam-hosted.yaml` via `!secret`.
-
-> ⚠️ **Security note:** `secrets.yaml` currently contains real-looking plaintext credentials committed alongside the config, and `CatFeeder/cat-feeder.yaml` / `LED-Blink/led-blink.yaml` hardcode the WiFi SSID/password directly in the YAML instead of using `!secret`. Before pushing this repo anywhere shared (GitHub, etc.), rotate these credentials and move all of them into `secrets.yaml` (or per-directory `secrets.yaml` files, as ESPHome supports) and exclude that file via `.gitignore`.
-
 ## Prerequisites
 
 - [ESPHome](https://esphome.io/guides/installing_esphome) (CLI or the Home Assistant add-on) to compile and flash the `.yaml` configs.
 - A running [Home Assistant](https://www.home-assistant.io/) instance — used for time sync and dashboard control in **CatFeeder** and **LED-Blink**, and optionally for **ESPCam-Frigate**.
 - [Frigate](https://frigate.video/) (e.g. as a Home Assistant Supervisor add-on) for the **ESPCam-Frigate** detection POC.
 
+## Getting started
+
+1. Clone the repo and go to the project you want:
+
+   ```bash
+   git clone https://github.com/snipep/ESP-Home.git
+   cd ESP-Home/LED-Blink
+   ```
+
+2. Create your secrets file and fill in your own values:
+
+   ```bash
+   cp secrets.yaml.example secrets.yaml
+   ```
+
+3. Check the config, then build and flash it with the board connected over USB:
+
+   ```bash
+   esphome config led-blink.yaml
+   esphome run led-blink.yaml
+   ```
+
+For the camera, also change the IP address in `ESPCam-Frigate/detection-poc/config.yml` to your ESP32-CAM's address.
+
+## Security
+
+- `secrets.yaml` is git-ignored. Only the `secrets.yaml.example` templates belong in the repo.
+- The camera's stream and snapshot pages have no login. Keep the device on a trusted network and don't forward its ports.
+- **CatFeeder** and **LED-Blink** use the ESPHome API and OTA updates without encryption or a password. To lock them down, copy the `api` and `ota` blocks from `espcam-hosted.yaml` and add the matching secrets.
+
 ## Repo layout
 
 ```
-ESPHome/
+ESP-Home/
 ├── CatFeeder/
-│   └── cat-feeder.yaml
+│   ├── cat-feeder.yaml
+│   └── secrets.yaml.example
 ├── ESPCam-Frigate/
 │   └── detection-poc/
-│       ├── config.yml          # Frigate camera/detector config
-│       ├── espcam-hosted.yaml  # ESPHome firmware for the ESP32-CAM
-│       └── secrets.yaml        # Credentials referenced via !secret
+│       ├── config.yml            # Frigate camera/detector config
+│       ├── espcam-hosted.yaml    # ESPHome firmware for the ESP32-CAM
+│       └── secrets.yaml.example
 └── LED-Blink/
-    └── led-blink.yaml
+    ├── led-blink.yaml
+    └── secrets.yaml.example
 ```

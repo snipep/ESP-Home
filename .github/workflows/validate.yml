@@ -1,0 +1,33 @@
+name: Validate configs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - CatFeeder/cat-feeder.yaml
+          - LED-Blink/led-blink.yaml
+          - ESPCam-Frigate/detection-poc/espcam-hosted.yaml
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install esphome==2026.12.2
+      - name: Validate
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          cp "$(dirname "$CONFIG")/secrets.yaml.example" "$(dirname "$CONFIG")/secrets.yaml"
+          esphome config "$CONFIG"

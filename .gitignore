@@ -1,0 +1,10 @@
+# Credentials: never commit these
+secrets.yaml
+.env
+
+# ESPHome build output
+.esphome/
+*.bin
+
+# OS files
+.DS_Store

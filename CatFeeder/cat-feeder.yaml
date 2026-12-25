@@ -18,11 +18,12 @@ esp32:
     type: arduino
 
 wifi:
-  ssid: "REDACTED"
-  password: "REDACTED"
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
 
 api:        # exposes every entity below to Home Assistant automatically
 ota:
+  - platform: esphome
 logger:
 
 # -----------------------------------------------------------------------
@@ -243,7 +244,7 @@ script:
 
       - servo.write:
           id: feeder_servo
-          level: 0%         # close lid / stop auger``
+          level: 0%         # close lid / stop auger
       - globals.set: { id: dispensing_active, value: 'false' }
 
       # Update the daily totals and dashboard-facing sensors
@@ -306,4 +307,4 @@ interval:
           then:
             - script.execute:
                 id: dispense_portion
-                is_manual: false 
+                is_manual: false

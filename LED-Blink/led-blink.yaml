@@ -1,4 +1,4 @@
- # =============================================================================
+# =============================================================================
 # LED BLINK — ESPHome example config
 # Board: ESP32-D0WD-V3 (esp32dev), flashed/managed via Home Assistant's
 # ESPHome integration.
@@ -32,11 +32,12 @@ esp32:
     type: arduino
 
 wifi:
-  ssid: "REDACTED"
-  password: "REDACTED"
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
 
 api:        # exposes the light entity below to Home Assistant automatically
 ota:
+  - platform: esphome
 logger:
 
 # -----------------------------------------------------------------------
